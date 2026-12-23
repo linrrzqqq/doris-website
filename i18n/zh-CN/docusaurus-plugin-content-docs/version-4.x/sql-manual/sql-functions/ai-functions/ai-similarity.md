@@ -33,26 +33,31 @@ under the License.
 
 
 ```sql
-AI_AI_SIMILARITY([<resource_name>], <text_1>, <text_2>)
+AI_SIMILARITY([<resource_name>, ]<text_1>, <text_2>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称|
-| `<text_1>`   | 文本   |
-| `<text_2>`   | 文本 |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text_1>` | 比较的第一段文本，类型为 `STRING`。 |
+| `<text_2>` | 比较的第二段文本，类型为 `STRING`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定 `resource_name` 时支持 `JSON` 或字符串字面量，使用默认资源时必须显式传入 `JSON`。 |
 
 ## 返回值
 
-返回一个 0 - 10 之间的浮点数。0 表示无相似性，10 表示强相似性。
+返回类型为 `FLOAT`，取值范围为 0 到 10。0 表示无相似性，10 表示相似性很强。
 
 当输入有值为 NULL 时返回 NULL
 
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SELECT AI_SIMILARITY('resource_name', 'fast train', 'express train', '{"temperature":0.2}');
+```
 
 假设我有如下表，代表某家快递公司收到的评论：
 ```sql

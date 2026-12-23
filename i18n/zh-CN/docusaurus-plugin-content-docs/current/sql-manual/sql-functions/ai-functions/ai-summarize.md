@@ -33,25 +33,30 @@ under the License.
 
 
 ```sql
-AI_SUMMARIZE([<resource_name>], <text>)
+AI_SUMMARIZE([<resource_name>, ]<text>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称|
-| `<text>`   | 需要摘要的文本 |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text>` | 需要生成摘要的文本，类型为 `STRING`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定 `resource_name` 时支持 `JSON` 或字符串字面量，使用默认资源时必须显式传入 `JSON`。 |
 
 ## 返回值
 
-返回文本的简明摘要
+返回类型为 `STRING`，内容为文本的简明摘要。
 
 当输入有值为 NULL 时返回 NULL
 
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SELECT AI_SUMMARIZE('resource_name', 'The train arrived late because of snow.', '{"temperature":0.2}');
+```
 
 ```sql
 SET default_ai_resource = 'resource_name';

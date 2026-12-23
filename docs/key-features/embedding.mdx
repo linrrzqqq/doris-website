@@ -41,8 +41,9 @@ The Apache Doris `EMBED()` function is a built-in [AI function](../sql-manual/sq
 
 **Key terms**
 
-- **AI resource**: a named connection to an embedding provider. `EMBED()` ships dedicated adapters for `openai`, `gemini`, `voyageai`, `jina`, `qwen`, `minimax`, plus a `local` option for in-house model servers. Stores the endpoint, model name, API key, and optional dimensions.
-- **`EMBED([resource_name], input)`**: the SQL function. With one argument, Apache Doris uses the session default; with two, the first names the resource explicitly.
+- **AI resource** stores the provider, endpoint, model name, credentials and retry settings.
+- **`EMBED(input)`** uses the session default. In `EMBED(resource_name, input)`, a JSON input describes a multimodal file.
+- **`EMBED(resource_name, input, option)` (Since 4.2.1)** requires an explicit resource. Pass [`option`](../sql-manual/sql-functions/ai-functions/overview.md#option) as a constant JSON object of type `JSON` or a string literal. Nonconstant values and non-object JSON values cause an error. SQL `NULL` returns `NULL`. For duplicate keys, the last value wins. Use a non-streaming endpoint and leave `model` and `input` to Doris.
 - **`default_ai_resource`**: a session variable that picks a resource for the rest of the session.
 - **Multimodal input**: a JSON value describing a file (URI, content type, optional S3 credentials). Apache Doris presigns S3 URLs and forwards them to providers that support image, video, or audio embeddings.
 
@@ -50,7 +51,7 @@ The Apache Doris `EMBED()` function is a built-in [AI function](../sql-manual/sq
 
 The Apache Doris `EMBED()` function works in five stages: register the AI resource, plan the call on the FE, batch rows on the BE, retry on failures, and return one `ARRAY<FLOAT>` per row.
 
-1. **Register the model.** `CREATE RESOURCE` stores the provider type, endpoint, model name, and credentials. Apache Doris validates the resource with a probe call to the provider, except when `provider_type = "local"`, where the check is skipped.
+1. **Register the model.** `CREATE RESOURCE` stores the connection settings. Text input prefers the `ai.embed.*` group. Multimodal input tries `ai.embed.mm.*` first, then `ai.embed.*`. Both can use the general group if no applicable dedicated group is configured.
 2. **Plan the call.** When the planner sees `EMBED()`, it sends the work to the BE. The function processes the input column row by row, but it does not call the provider row by row.
 3. **Batch on the BE.** The BE accumulates rows into a batch, capped by `embed_max_batch_size` (default 5 inputs) and by `ai_context_window_size` (default 128 KB of accumulated text). Each batch becomes one HTTP request, which keeps round trips and per-minute rate limits in check.
 4. **Retry and fail loudly.** The provider call honors `ai.max_retries` and `ai.retry_delay_second` from the resource. If the API returns the wrong number of vectors, Apache Doris fails the query rather than risk misaligning rows with vectors.
@@ -58,42 +59,41 @@ The Apache Doris `EMBED()` function works in five stages: register the AI resour
 
 ## Quick start {#quick-start}
 
+Replace the API key and select a model that supports `dimensions`. Use the same model and dimension for both documents and queries.
+
 ```sql
 CREATE RESOURCE "openai_embed" PROPERTIES (
   "type" = "ai", "ai.provider_type" = "openai",
   "ai.endpoint"   = "https://api.openai.com/v1/embeddings",
   "ai.model_name" = "text-embedding-3-small",
-  "ai.api_key"    = "sk-xxx", "ai.dimensions" = "8"
+  "ai.api_key"    = "sk-xxx"
 );
-
-SET default_ai_resource = "openai_embed";
 
 CREATE TABLE notes (id INT, body STRING, vec ARRAY<FLOAT>)
   DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1;
 
 INSERT INTO notes VALUES
-  (1, 'travel reimbursement policy', EMBED('travel reimbursement policy')),
-  (2, 'VPN setup guide',             EMBED('VPN setup guide'));
+  (1, 'travel reimbursement policy', EMBED('openai_embed', 'travel reimbursement policy', '{"dimensions":512}')),
+  (2, 'VPN setup guide', EMBED('openai_embed', 'VPN setup guide', '{"dimensions":512}'));
 
-SELECT id, body, cosine_distance(vec, EMBED('how do I expense a trip?')) AS d
+SELECT id, body, cosine_distance(vec,
+       EMBED('openai_embed', 'how do I expense a trip?', CAST('{"dimensions":512}' AS JSON))) AS d
 FROM notes ORDER BY d ASC LIMIT 1;
 ```
 
-**Expected result**
-
-```
-+----+-----------------------------+--------+
-| id | body                        | d      |
-+----+-----------------------------+--------+
-|  1 | travel reimbursement policy | 0.4463 |
-+----+-----------------------------+--------+
-```
-
-The `INSERT` precomputes one vector per row. The `SELECT` embeds the query string once at runtime, then ranks rows by cosine distance. Two API calls in total, both hidden inside SQL.
+The `INSERT` stores one vector per row. The `SELECT` embeds the query and ranks the rows by cosine distance.
 
 ## Multimodal quick start {#multimodal-quick-start}
 
 For a multimodal embedding, pass a JSON object instead of a text string. The object must contain the file `uri` and its MIME `content_type`. The URI can be an HTTP or HTTPS URL, or an S3-compatible URI. Confirm that your configured provider and model support the input media type.
+
+For JINA multimodal input, Doris omits `task` by default. Pass `retrieval.query`, `retrieval.passage` or `text-matching` in `option` if required by the task and model.
+
+```sql
+SELECT EMBED('jina_resource',
+             CAST('{"uri":"https://example.com/train.jpg","content_type":"image/jpeg"}' AS JSON),
+             '{"task":"retrieval.query"}');
+```
 
 This example embeds a video stored in S3-compatible object storage:
 
@@ -138,10 +138,10 @@ The Apache Doris `EMBED()` function fits RAG and semantic search over corpora th
 
 **Not a good fit**
 
-- Real-time queries that embed at the per-row level over millions of rows. Each row is one provider call, so the bill and the latency scale with row count. Precompute once, reuse forever.
-- Workloads that need a specific embedding model not on the supported provider list. The providers with an embedding adapter are OpenAI, Gemini, VoyageAI, Jina, Qwen, and MiniMax, plus `local` for an in-house model server. Apache Doris's broader AI resource list also accepts DeepSeek, MoonShot, Anthropic, Zhipu, and Baichuan, but those route through the [LLM SQL Functions](./llm-sql-functions) — chat / completion only, not `EMBED()`. Anything outside the embedding-adapter set needs to expose an OpenAI- or Gemini-compatible API to plug in.
+- Recomputing millions of embeddings in an interactive query. Precompute and reuse document vectors to reduce latency and cost.
+- Models without a compatible embedding endpoint. Check the provider and media types in the [EMBED reference](../sql-manual/sql-functions/ai-functions/distance-functions/embed).
 - Air-gapped clusters with no path to the provider. Use `provider_type = "local"` against an in-house model server, or precompute vectors in your own pipeline.
-- Columns where the embedding model's dimension does not match the ANN index. The ARRAY length is fixed by the model (or by `ai.dimensions` for models that allow truncation); the index is fixed at table creation. Mismatch fails at write time.
+- Vectors whose length differs from the ANN index dimension. For models that support it, specify `dimensions` in `option` to match the index.
 
 ## Cost and throughput notes {#cost}
 

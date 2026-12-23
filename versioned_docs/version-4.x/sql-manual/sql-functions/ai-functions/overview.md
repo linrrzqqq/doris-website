@@ -1,8 +1,8 @@
 ---
 {
-    "title": "Overview | Ai Functions",
+    "title": "Overview | AI Functions",
     "language": "en",
-    "description": "AI Function is a built-in function provided by Doris based on Artificial Intelligence (AI) capabilities.",
+    "description": "Configure AI resources and pass model parameters to SQL functions for text analysis, embedding and reranking.",
     "sidebar_label": "Overview"
 }
 ---
@@ -30,15 +30,25 @@ under the License.
 
 ## Description
 
-AI Function is a built-in function provided by Doris based on Artificial Intelligence (AI) capabilities. Users can directly call AI in SQL queries to perform various intelligent text tasks. AI Function connects to multiple mainstream AI providers (such as OpenAI, Anthropic, DeepSeek, Gemini, Ollama, MoonShot, etc.) through Doris's resource mechanism.
+Doris AI functions call external models from SQL. Choose an endpoint and model that support the task, such as text generation, embedding or document reranking.
 
-The AI used must be provided externally by Doris and support text analysis.
+## Syntax
 
----
+```sql
+<ai_function>([<resource_name>, ]<args...>[, <option>])
+```
+
+## Parameters
+
+| Parameter | Description |
+| --- | --- |
+| `<resource_name>` | Optional constant `STRING`. If omitted, Doris uses `default_ai_resource`. Required when passing `option` to `EMBED`. |
+| `<args...>` | Task inputs such as a prompt, text and labels, or a query and documents. |
+| `<option>` | Optional constant JSON object for this call (Since 4.2.1). See [argument types and request fields](#option). |
 
 ## Configure AI Resource
 
-Before using AI Function, you need to create a Resource of type AI to centrally manage access information for the AI API.
+Create an AI resource to store the connection and retry settings. The caller needs `USAGE` on the resource. Set model parameters for each call with [`option`](#option).
 
 ### Example: Create AI Resource
 
@@ -47,24 +57,21 @@ CREATE RESOURCE "ai_resource_name"
 PROPERTIES (
     'type' = 'ai',
     'ai.provider_type' = 'openai',
-    'ai.endpoint' = 'https://endpoint_example',
-    'ai.model_name' = 'model_example',
+    'ai.endpoint' = 'https://api.openai.com/v1/chat/completions',
+    'ai.model_name' = 'gpt-4.1',
     'ai.api_key' = 'sk-xxx',
-    'ai.temperature' = '0.7',
-    'ai.max_token' = '1024',
     'ai.max_retries' = '3',
-    'ai.retry_delay_second' = '1',
-    'ai.dimensions' = '1024'
+    'ai.retry_delay_second' = '1'
 );
- ```
+```
 
-##### Parameter Description
+### Parameter Description
 
 `type`: Required, must be `ai`, used as the type identifier for ai.
 
 `ai.provider_type`: Required for the general model group. Specifies the external AI provider. Supported providers include OpenAI, Anthropic, Gemini, DeepSeek, Local, MoonShot, MiniMax, Zhipu, QWen, Baichuan, VoyageAI, and Jina. If another provider uses an API compatible with [OpenAI](https://platform.openai.com/docs/overview), [Anthropic](https://docs.anthropic.com/en/api/messages-examples), or [Gemini](https://ai.google.dev/gemini-api/docs/quickstart#rest_1), specify the corresponding compatible provider type.
 
-A valid provider type does not imply support for every AI function. For example, VoyageAI and Jina support embedding and cannot serve as text generation models.
+VoyageAI and Jina support embedding and reranking. For text generation, choose a provider with a generation endpoint.
 
 `ai.endpoint`: Required for the general model group. Specifies the AI API endpoint.
 
@@ -72,19 +79,13 @@ A valid provider type does not imply support for every AI function. For example,
 
 `ai.api_key`: API key for the general model group. Required unless `ai.provider_type = local`.
 
-`ai.temperature`: Optional. Controls the randomness of generated content. Accepts a float value between 0 and 1. 
-The default value is -1, which means this parameter is not set.
-
-`ai.max_token`: Optional. Limits the maximum number of tokens for generated content.
-The default value is -1, which means this parameter is not set. The default value for Anthropic is 2048.
-
 `ai.max_retries`: Optional. The maximum number of retries for a single request. The default value is 3.
 
-`ai.retry_delay_second`: Optional. The delay time (in seconds) before retrying. The default value is 0.
+`ai.retry_delay_second`: Optional. Delay in seconds before retrying. Defaults to 1 in 4.2.1 and dev, and 0 in 4.1.5.
 
-`ai.dimensions`: Optional, control the vector dimension of [EMBED](./distance-functions/embed.md) output. 
-**Make sure to confirm that the model filled in `ai.model_name` supports custom vector dimension before setting**, 
-otherwise it may cause model call failure.
+`ai.enable_structured_output`: Optional. Enables structured output for supported batch requests. Defaults to `true`.
+
+`ai.anthropic_version`: Optional. Anthropic API version. Defaults to `2023-06-01`.
 
 ### Dedicated Embedding Model Configuration (Since 4.1.5)
 
@@ -111,19 +112,7 @@ PROPERTIES (
 );
 ```
 
-Replace the connection values with your service configuration. Successful creation returns `Query OK`. Shared settings such as `ai.dimensions` and retry parameters still come from the resource configuration.
-
-### Reasoning Effort: `ai.effort` (Since 4.1.5)
-
-Since version 4.1.5, the optional string property `ai.effort` specifies reasoning effort. By default, it is unset and is not sent to the provider. Use lowercase values, subject to provider validation:
-
-| Provider | Accepted values |
-| --- | --- |
-| `ANTHROPIC` | `low`, `medium`, `high`, `xhigh`, `max` |
-| `GEMINI` | `minimal`, `low`, `medium`, `high` |
-| Property validation for other providers | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
-
-Passing property validation does not mean every model supports that effort level. Choose a value supported by your service and model. `ai.effort` does not replace `ai.max_token`.
+Replace the connection values with your service configuration. All groups share the resource's retry settings.
 
 ### Create, Alter, and Drop Permissions (Since 4.1.5)
 
@@ -145,17 +134,9 @@ Set Session variable format:
 SET default_ai_resource='resource_name';
 ```
 
-Function call format:
-```sql
-SELECT AI_FUNCTION([<resource_name>], <args...>);
-```
-
 ### Resource Selection Priority
 
-When calling an AI_Function, it determines which resource to use in the following order:
-
-1. The resource explicitly specified by the user in the call
-2. The global default resource (`default_ai_resource`)
+Doris uses the explicit constant string `resource_name` first, then the session variable `default_ai_resource`. If neither is set, the call fails.
 
 Example:
 
@@ -167,38 +148,46 @@ SELECT AI_SENTIMENT('invoke_resource', 'this is a test'); --Uses resource named 
 
 ---
 
-## AI Functions
+## Request parameters with `option` (Since 4.2.1) {#option}
 
-Currently supported AI Functions in Doris include:
+All 12 scalar functions and the aggregate function `AI_AGG` accept an optional final `JSON` argument. Use a **constant JSON object** such as `{"temperature":0.2}`. A column reference, an array or a scalar JSON value causes an error. SQL `NULL` as the option returns `NULL`. If a key occurs more than once in the same object, the last value wins, including in nested objects.
 
-- `AI_CLASSIFY`: Information classification
+| Functions | With `resource_name` | With `default_ai_resource` |
+| --- | --- | --- |
+| [AI_GENERATE](./ai-generate.md), [AI_FILTER](./ai-filter.md), [AI_FIXGRAMMAR](./ai-fixgrammar.md), [AI_SENTIMENT](./ai-sentiment.md), [AI_SUMMARIZE](./ai-summarize.md), [AI_SIMILARITY](./ai-similarity.md), [AI_TRANSLATE](./ai-translate.md), [AI_AGG](../aggregate-functions/ai-agg.md) | `JSON` or a string literal | Use explicit `JSON`, for example `CAST('{"temperature":0.2}' AS JSON)` or `CAST(NULL AS JSON)`. A trailing string selects the form with a resource name because all task arguments are strings. |
+| [AI_CLASSIFY](./ai-classify.md), [AI_EXTRACT](./ai-extract.md), [AI_MASK](./ai-mask.md), [AI_RERANK](./ai-rerank.md) (Since 4.2.1) | `JSON` or a string literal | The array identifies the task arguments, so both forms accept `JSON` or a string literal. |
+| [EMBED](./distance-functions/embed.md) | Use `EMBED(resource_name, input, option)` with `JSON` or a string literal. | To pass options, specify the resource explicitly. In `EMBED(resource_name, json)`, the JSON describes a multimodal file. |
 
-- `AI_EXTRACT`: Information extraction
+Use the field names and nesting required by your provider and model. Examples include `temperature`, `max_tokens`, `dimensions` and Anthropic's `{"output_config":{"effort":"medium"}}`. Doris supplies `max_tokens: 2048` for Anthropic when omitted.
 
-- `AI_FILTER`：Filter information
+- **Non-streaming responses only.** Doris expects one complete JSON response per request. Do not set `"stream":true`.
+- **Reserved fields.** A key that conflicts with a field already in the request object causes an error. Leave Doris-managed fields such as `model`, `messages`, `input`, `prompt`, `system`, `contents`, `systemInstruction`, `query`, `documents` and `response_format` out of `option`. The fields depend on the endpoint and function.
+- **JINA** multimodal `EMBED` omits `task` by default. Set it in `option` when needed, for example `retrieval.query`, `retrieval.passage` or `text-matching`.
+- **LOCAL** sends `"think":false` by default for the native Ollama API.
+- **GEMINI** skips thought summaries and concatenates the remaining text when `generationConfig.thinkingConfig.includeThoughts` is enabled.
 
-- `AI_FIXGRAMMAR`: Grammar correction
+```sql
+SET default_ai_resource = 'ai_resource_name';
+SELECT AI_GENERATE('ai_resource_name', 'Describe Apache Doris.', '{"temperature":0.2}');
+SELECT AI_GENERATE('Describe Apache Doris.', CAST('{"temperature":0.2}' AS JSON));
+SELECT AI_CLASSIFY('My order is late.', ['shipping', 'billing'], '{"temperature":0.2}');
+SELECT AI_GENERATE('Describe Apache Doris.', CAST(NULL AS JSON));
+SELECT EMBED('text_embed_resource', 'travel policy', '{"dimensions":512}');
+```
 
-- `AI_GENERATE`: Text generation
+## Return Value
 
-- `AI_MASK`: Masking sensitive information
+Most functions return `STRING`. `AI_FILTER` returns `BOOLEAN`, `AI_SIMILARITY` returns `FLOAT`, `EMBED` returns `ARRAY<FLOAT>`, and `AI_RERANK` returns `ARRAY<STRUCT<index:INT, relevance_score:DOUBLE>>`. All functions return `NULL` for an SQL `NULL` option.
 
-- `AI_SENTIMENT`: Sentiment analysis
+### AI Functions
 
-- `AI_SIMILARITY`: Text semantic similarity comparison
+See [AI functions by task](../../../ai/ai-function-overview.md) for return types and examples. Since 4.2.1, [AI_RERANK](./ai-rerank.md) ranks candidate documents by relevance and returns the original indices and scores.
 
-- `AI_SUMMARIZE`: Text summarization
-
-- `AI_TRANSLATE`: Translation
-
-- `AI_AGG`: Perform cross-line aggregation analysis on multiple texts
-
-### Examples
+## Examples
 
 1. `AI_TRANSLATE`
 ```sql
 SELECT AI_TRANSLATE('resource_name', 'this is a test', 'Chinese');
--- 这是一个测试
 ```
 
 2. `AI_SENTIMENT`

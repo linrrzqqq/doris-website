@@ -46,12 +46,13 @@ For multimodal embedding, pass a JSON object that describes an image, video, or 
 
 Calling multimodal embedding on any other provider reports `<provider> does not support multimodal Embed feature.` Passing a media type that the provider does not support reports `<provider> only supports <types> multimodal embed, got <type>`.
 
-## Syntax
-
 Since version 4.1.5, an AI Resource can configure separate `ai.embed.*` and `ai.embed.mm.*` model groups for text and multimodal embedding. Text input selects the text embedding group, then the general group. JSON multimodal input selects the multimodal embedding group, then the text embedding group, then the general group. See [AI resource configuration](../overview.md#dedicated-embedding-model-configuration-since-415) for configuration requirements.
 
+## Syntax
+
 ```sql
-EMBED([<resource_name>], <input>)
+EMBED([<resource_name>, ]<input>)
+EMBED(<resource_name>, <input>, <option>)
 ```
 
 ## Parameters
@@ -59,7 +60,12 @@ EMBED([<resource_name>], <input>)
 | Parameter         | Description |
 | ----------------- | ----------- |
 | `<resource_name>` | Optional. The AI resource used to generate the embedding. If omitted, Doris uses the session variable `default_ai_resource`. |
-| `<input>`         | The content to embed. It can be a string for text embedding, or a JSON object for multimodal embedding. |
+| `<input>` | `STRING` for text or `JSON` for a file. Models that support fused input can embed a nonempty `ARRAY<JSON>` with no `NULL` elements as one vector. |
+| [`<option>`](../overview.md#option) | Optional (Since 4.2.1). A constant JSON object supplied as `JSON` or a string literal. Requires an explicit constant `STRING` resource name. |
+
+In `EMBED(resource_name, json)`, the JSON describes a multimodal file. Always use three arguments to pass `option`. If the model supports `dimensions`, use the same dimension for stored vectors and search queries.
+
+For JINA multimodal input, Doris omits `task` by default. Set it in `option` when required, for example `retrieval.query`, `retrieval.passage` or `text-matching`.
 
 The multimodal JSON object contains the following fields:
 
@@ -86,11 +92,23 @@ SET file_presigned_url_ttl_seconds = 7200;
 
 The return type is `ARRAY<FLOAT>`, representing the generated vector.
 
-Returns NULL if the input value is NULL.
+Returns `NULL` if any argument, including `option`, is SQL `NULL`.
 
 The vector dimension and values depend on the AI provider and model.
 
-## Multimodal Examples
+## Examples
+
+### Examples with `option`
+
+```sql
+SELECT EMBED('text_embed_resource', 'travel policy', '{"dimensions":512}');
+SELECT EMBED('jina_resource',
+             CAST('{"uri":"https://example.com/train.jpg","content_type":"image/jpeg"}' AS JSON),
+             CAST('{"task":"retrieval.query"}' AS JSON));
+SELECT EMBED('text_embed_resource', 'travel policy', NULL);
+```
+
+### Multimodal Examples
 
 The following example generates an embedding for an image available through an HTTPS URL:
 
@@ -168,7 +186,7 @@ SELECT ARRAY_SIZE(
 
 The preceding results are examples. The actual embedding dimension depends on the configured provider and model.
 
-## Text Example
+### Text Example
 
 The following table simulates a company's code of conduct.
 

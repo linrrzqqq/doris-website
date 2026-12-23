@@ -16,7 +16,7 @@ Apache Doris AI 函数是一组在 SQL 中直接调用外部大语言模型（LL
 - **数据治理**：智能纠错、提取关键信息，提升数据质量。
 
 :::note
-所有大语言模型必须由 Doris 外部提供，并需支持文本分析。AI 函数调用的结果与成本取决于外部 AI 供应商及其使用的模型。
+请选择支持当前任务的外部模型和接口。调用结果与费用取决于服务商和模型。
 :::
 
 ## 我想……（按场景选择函数）
@@ -33,11 +33,13 @@ Apache Doris AI 函数是一组在 SQL 中直接调用外部大语言模型（LL
 | 修复文本中的语法、拼写错误                        | [AI_FIXGRAMMAR](../sql-manual/sql-functions/ai-functions/ai-fixgrammar.md)                              | 修正后的文本                                              |
 | 基于参数内容生成新文本                            | [AI_GENERATE](../sql-manual/sql-functions/ai-functions/ai-generate.md)                                  | 生成的文本                                                |
 | 对原文中的敏感信息进行脱敏                        | [AI_MASK](../sql-manual/sql-functions/ai-functions/ai-mask.md)                                          | 将敏感信息替换为 `[MASKED]` 后的文本                      |
+| 按候选文档与查询的相关性重新排序 | [AI_RERANK](../sql-manual/sql-functions/ai-functions/ai-rerank.md)（自 4.2.1 起支持） | 文档在原数组中从 0 开始的下标和相关性分数 |
 | 分析文本情感倾向                                  | [AI_SENTIMENT](../sql-manual/sql-functions/ai-functions/ai-sentiment.md)                                | `positive` / `negative` / `neutral` / `mixed`             |
 | 计算两段文本的语义相似度                          | [AI_SIMILARITY](../sql-manual/sql-functions/ai-functions/ai-similarity.md)                              | 0–10 的浮点数，越大越相似                                 |
 | 对单段文本进行高度概括                            | [AI_SUMMARIZE](../sql-manual/sql-functions/ai-functions/ai-summarize.md)                                | 摘要文本                                                  |
 | 将文本翻译为指定语言                              | [AI_TRANSLATE](../sql-manual/sql-functions/ai-functions/ai-translate.md)                                | 翻译后的文本                                              |
 | 对多行文本进行跨行聚合分析                        | [AI_AGG](../sql-manual/sql-functions/aggregate-functions/ai-agg.md)                                     | 聚合后的文本                                              |
+| 为文本或媒体文件生成向量 | [EMBED](../sql-manual/sql-functions/ai-functions/distance-functions/embed.md) | `ARRAY<FLOAT>` |
 
 ## 接入大模型：配置 AI 资源
 
@@ -48,6 +50,8 @@ Doris 通过 [资源（Resource）机制](../sql-manual/sql-statements/cluster-m
 
 ### 资源参数
 
+下表说明文本分析和文档重排使用的通用模型组。生成向量时，也可以配置 [Embedding 专用模型](../sql-manual/sql-functions/ai-functions/overview.md#embedding-专用模型配置415-起)。
+
 | 参数                    | 是否必填                                | 说明                                                                                                          |
 | ----------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `type`                  | 必填                                    | 必须为 `ai`，作为 AI 资源的类型标识。                                                                         |
@@ -55,10 +59,8 @@ Doris 通过 [资源（Resource）机制](../sql-manual/sql-statements/cluster-m
 | `ai.endpoint`           | 必填                                    | AI API 接口地址。                                                                                             |
 | `ai.model_name`         | 必填                                    | 模型名称。                                                                                                    |
 | `ai.api_key`            | 除 `ai.provider_type = local` 外必填    | API 密钥。                                                                                                    |
-| `ai.temperature`        | 可选                                    | 控制生成内容随机性，取值范围 0–1。默认 `-1` 表示不设置该参数。                                                |
-| `ai.max_tokens`         | 可选                                    | 限制生成内容的最大 token 数。默认 `-1` 表示不设置该参数；Anthropic 默认值为 `2048`。                          |
 | `ai.max_retries`        | 可选                                    | 单次请求的最大重试次数。默认值 `3`。                                                                          |
-| `ai.retry_delay_second` | 可选                                    | 重试的延迟时间（秒）。默认值 `0`。                                                                            |
+| `ai.retry_delay_second` | 可选 | 重试前等待的秒数。4.2.1 和 dev 默认为 `1`，4.1.5 默认为 `0`。 |
 
 :::caution 鉴权方式说明
 当前仅支持静态 API Key 方式进行鉴权（通过请求头直接携带凭证）。需要通过私钥签名并交换临时访问令牌的鉴权机制（如 OAuth、Service Account 等）暂不支持。
@@ -78,6 +80,8 @@ Doris 目前直接支持以下厂商：
 - Zhipu
 - Qwen
 - Baichuan
+- VoyageAI
+- Jina
 
 如果厂商不在上述列表中，但其 API 格式与 [OpenAI](https://platform.openai.com/docs/overview)、[Anthropic](https://docs.anthropic.com/en/api/messages-examples) 或 [Gemini](https://ai.google.dev/gemini-api/docs/quickstart#rest_1) 相同，可在 `ai.provider_type` 中直接选择三者中格式相同的厂商。该参数仅影响 Doris 内部构建的 API 请求格式。
 
@@ -123,10 +127,24 @@ PROPERTIES (
 设置默认资源后，调用 AI 函数时无需显式指定资源名称：
 
 ```sql
-SET default_ai_resource = 'ai_resource_name';
+SET default_ai_resource = 'openai_example';
 ```
 
 ### 步骤 3：在 SQL 中调用 AI 函数
+
+#### 通过 `option` 设置模型参数（自 4.2.1 起支持）
+
+全部 12 个标量函数和 `AI_AGG` 都支持在末尾传入可选参数 [`option`](../sql-manual/sql-functions/ai-functions/overview.md#option)，设置 `temperature`、`max_tokens`、`dimensions` 或 `effort` 等模型参数。请按接口要求传入常量 JSON 对象。传入非常量或非对象的 JSON 值会报错。传入 SQL `NULL` 时返回 `NULL`。同一个键重复出现时取最后一次的值。
+
+显式指定资源时，可以使用 `JSON` 或字符串字面量。使用默认资源时，业务参数全为字符串的函数要求显式传入 `JSON`，含数组参数的函数支持两种写法。`EMBED(resource_name, json)` 的第二个参数描述文件，传入 `option` 时请使用 `EMBED(resource_name, input, option)`。
+
+```sql
+SELECT AI_GENERATE('openai_example', 'Describe Apache Doris.', '{"temperature":0.2}');
+SELECT AI_GENERATE('Describe Apache Doris.', CAST('{"temperature":0.2}' AS JSON));
+SELECT AI_CLASSIFY('My order is late.', ['shipping', 'billing'], '{"temperature":0.2}');
+```
+
+Doris 仅支持非流式的单个完整 JSON 响应。请勿开启 `"stream":true`，也不要覆盖 Doris 构造的 `model`、`messages`、`input` 或 `documents` 等字段。与请求中已有的字段冲突时会报错。
 
 #### 示例 1：基于语义评分的相关性筛选
 
@@ -259,7 +277,7 @@ WHERE AI_FILTER(CONCAT(
     ```
 
 - **`user_prompt`**：仅包含输入参数，不附加额外描述。
-- **请求体**：用户未设置的可选参数（如 `ai.temperature`、`ai.max_tokens`）不会包含在请求体中（Anthropic 除外，必须传递 `max_tokens`，Doris 内部默认值为 `2048`）。这些参数的实际取值由厂商或具体模型的默认设置决定。
+- **请求体**：Doris 将 `option` 加入本次调用的每个请求。Anthropic 的 `max_tokens` 默认为 `2048`。`LOCAL` 调用 Ollama 原生接口时默认发送 `"think":false`。`GEMINI` 开启 `includeThoughts` 时，Doris 提取正文会自动跳过思考摘要块。
 - **超时控制**：发送请求的超时限制与发送请求时剩余的查询时间一致；总查询时间由会话变量 `query_timeout` 决定。如出现超时，可适当延长 `query_timeout`。
 
 ### 资源化管理

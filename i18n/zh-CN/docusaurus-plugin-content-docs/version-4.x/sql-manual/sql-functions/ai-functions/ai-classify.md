@@ -33,26 +33,32 @@ under the License.
 
 
 ```sql
-AI_CLASSIFY([<resource_name>], <text>, <labels>)
+AI_CLASSIFY([<resource_name>, ]<text>, <labels>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称, 可空|
-| `<text>`   | 需要分类的文本 |
-| `<labels>` | 分类标签数组 |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text>` | 需要分类的文本，类型为 `STRING`。 |
+| `<labels>` | 分类标签数组，类型为 `ARRAY<STRING>`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定或省略 `resource_name` 时均可传入 `JSON` 或字符串字面量。 |
 
 ## 返回值
 
-返回文本最匹配的单个标签字符串
+返回类型为 `STRING`，表示与文本最匹配的单个标签。
 
 当输入有值为 NULL 时返回 NULL
 
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SET default_ai_resource = 'resource_name';
+SELECT AI_CLASSIFY('My order is late.', ['shipping', 'billing'], '{"temperature":0.2}');
+```
 
 ```sql
 SET default_ai_resource = 'resource_name';

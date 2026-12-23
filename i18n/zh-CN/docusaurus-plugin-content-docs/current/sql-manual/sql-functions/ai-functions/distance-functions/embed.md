@@ -46,21 +46,26 @@ under the License.
 
 其他 Provider 调用多模态 Embedding 会报错 `<provider> does not support multimodal Embed feature.`；传入 Provider 不支持的媒体类型会报错 `<provider> only supports <types> multimodal embed, got <type>`。
 
-## 语法
-
 自 4.1.5 版本起，AI Resource 支持为文本和多模态 Embedding 分别配置 `ai.embed.*` 与 `ai.embed.mm.*` 模型组。文本输入依次选择文本 Embedding 组、通用组；JSON 多模态输入依次选择多模态 Embedding 组、文本 Embedding 组、通用组。配置要求见 [AI 资源配置](../overview.md#embedding-专用模型配置415-起)。
 
+## 语法
 
 ```sql
-EMBED([<resource_name>], <input>)
+EMBED([<resource_name>, ]<input>)
+EMBED(<resource_name>, <input>, <option>)
 ```
 
 ## 参数
 
-| 参数 | 说明 |
+| 参数 | 描述 |
 | ---- | ---- |
 | `<resource_name>` | 可选。用于生成嵌入向量的 AI Resource 名称。省略时，Doris 使用会话变量 `default_ai_resource` 指定的资源。 |
-| `<input>` | 需要生成嵌入向量的内容。文本嵌入传入字符串，多模态嵌入传入 JSON 对象。 |
+| `<input>` | 文本使用 `STRING`，文件使用 `JSON`。支持融合输入的模型可以将非空且不含 `NULL` 元素的 `ARRAY<JSON>` 转换为一个向量。 |
+| [`<option>`](../overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象，支持 `JSON` 或字符串字面量。使用时必须显式指定 `STRING` 常量资源名称。 |
+
+`EMBED(resource_name, json)` 中的 JSON 描述多模态文件。传入 `option` 时必须使用三个参数。模型支持 `dimensions` 时，存储向量与查询向量应使用相同的维度。
+
+JINA 多模态输入默认省略 `task`。需要时可通过 `option` 将它设置为 `retrieval.query`、`retrieval.passage` 或 `text-matching`。
 
 多模态 JSON 对象包含以下字段：
 
@@ -87,11 +92,23 @@ SET file_presigned_url_ttl_seconds = 7200;
 
 返回类型为 `ARRAY<FLOAT>`，表示生成的嵌入向量。
 
-当输入值为 NULL 时返回 NULL。
+任意参数（包括 `option`）为 SQL `NULL` 时，返回 `NULL`。
 
 向量的维度和值由 AI Provider 和模型决定。
 
-## 多模态示例
+## 示例
+
+### 使用 `option` 的示例
+
+```sql
+SELECT EMBED('text_embed_resource', 'travel policy', '{"dimensions":512}');
+SELECT EMBED('jina_resource',
+             CAST('{"uri":"https://example.com/train.jpg","content_type":"image/jpeg"}' AS JSON),
+             CAST('{"task":"retrieval.query"}' AS JSON));
+SELECT EMBED('text_embed_resource', 'travel policy', NULL);
+```
+
+### 多模态示例
 
 以下示例为可通过 HTTPS URL 访问的图像生成嵌入向量：
 
@@ -169,7 +186,7 @@ SELECT ARRAY_SIZE(
 
 以上结果仅供参考，实际的嵌入向量维度取决于配置的 Provider 和模型。
 
-## 文本示例
+### 文本示例
 
 下表模拟某公司的行为手册
 

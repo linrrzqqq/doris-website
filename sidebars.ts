@@ -1492,6 +1492,7 @@ const sidebars: SidebarsConfig = {
                                         'sql-manual/sql-functions/ai-functions/ai-fixgrammar',
                                         'sql-manual/sql-functions/ai-functions/ai-generate',
                                         'sql-manual/sql-functions/ai-functions/ai-mask',
+                                        'sql-manual/sql-functions/ai-functions/ai-rerank',
                                         'sql-manual/sql-functions/ai-functions/ai-sentiment',
                                         'sql-manual/sql-functions/ai-functions/ai-similarity',
                                         'sql-manual/sql-functions/ai-functions/ai-summarize',

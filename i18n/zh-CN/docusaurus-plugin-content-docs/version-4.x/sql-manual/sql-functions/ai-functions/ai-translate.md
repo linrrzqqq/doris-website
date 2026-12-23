@@ -33,26 +33,32 @@ under the License.
 
 
 ```sql
-AI_TRANSLATE([<resource_name>], <text>, <target_language>)
+AI_TRANSLATE([<resource_name>, ]<text>, <target_language>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称|
-| `<text>`   | 文本   |
-| `<target_language>`   | 目标语言 |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text>` | 需要翻译的文本，类型为 `STRING`。 |
+| `<target_language>` | 目标语言，类型为 `STRING`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定 `resource_name` 时支持 `JSON` 或字符串字面量，使用默认资源时必须显式传入 `JSON`。 |
 
 ## 返回值
 
-返回翻译后的文本字符串
+返回类型为 `STRING`，内容为翻译后的文本。
 
 当输入有值为 NULL 时返回 NULL
 
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SET default_ai_resource = 'resource_name';
+SELECT AI_TRANSLATE('Good morning', 'French', CAST('{"temperature":0.2}' AS JSON));
+```
 
 ```sql
 SET default_ai_resource = 'resource_name';

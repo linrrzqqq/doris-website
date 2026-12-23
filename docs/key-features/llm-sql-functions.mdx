@@ -33,24 +33,29 @@ The usual workaround is a Python service. It pulls rows from Doris, calls OpenAI
 
 ## What are the Apache Doris AI_* SQL functions? {#what}
 
-The Apache Doris `AI_*` family is a set of SQL-callable functions that wrap an HTTP call to an LLM provider. Each function passes the input columns through a fixed prompt template and returns a typed result, so the planner treats them like any other scalar function. Apache Doris reaches the provider through an AI resource you create once with `CREATE RESOURCE ... TYPE='ai'`. Ten scalar functions cover the most common tasks, and one aggregate, `AI_AGG`, rolls multiple rows into a single LLM-generated answer.
+Doris provides 12 scalar AI functions and one aggregate function. Choose a model and endpoint for each task and register the connection with `CREATE RESOURCE`.
 
 **Key terms**
 
-- **AI resource**: a named connection to an LLM provider. Stores `provider_type`, endpoint, model name, API key, and tuning knobs (`temperature`, `max_token`, `max_retries`, `retry_delay_second`). Twelve providers are supported: OpenAI, Anthropic, Gemini, DeepSeek, MoonShot, QWen, MiniMax, Zhipu, Baichuan, VoyageAI, Jina, and `local` for self-hosted endpoints.
-- **`AI_*` scalar functions**: `AI_GENERATE`, `AI_TRANSLATE`, `AI_SUMMARIZE`, `AI_SENTIMENT`, `AI_CLASSIFY`, `AI_EXTRACT`, `AI_FIXGRAMMAR`, `AI_MASK`, `AI_FILTER`, `AI_SIMILARITY`. Each takes a resource name as the first argument and the column as the second, plus a small set of task-specific arguments such as the label set or target language.
+- **AI resources** store the provider, endpoint, model name, API key and retry settings.
+- **Text functions** include `AI_GENERATE`, `AI_TRANSLATE`, `AI_SUMMARIZE`, `AI_SENTIMENT`, `AI_CLASSIFY`, `AI_EXTRACT`, `AI_FIXGRAMMAR`, `AI_MASK`, `AI_FILTER` and `AI_SIMILARITY`.
+- [EMBED](./embedding) generates vectors. [AI_RERANK](../sql-manual/sql-functions/ai-functions/ai-rerank.md) (Since 4.2.1) ranks candidate documents by relevance to a query and returns their original indices and scores.
 - **`AI_AGG`**: an aggregate function that joins all rows in a group, sends them to the LLM with a custom prompt, and returns one summary per group. The group equivalent of `AI_SUMMARIZE`.
 - **`default_ai_resource`**: a session variable that selects a resource for the rest of the session, so you can drop the explicit first argument.
 
+## Model parameters (Since 4.2.1) {#option}
+
+All AI functions accept a final [`option`](../sql-manual/sql-functions/ai-functions/overview.md#option) for parameters such as `temperature`, `max_tokens`, `dimensions` or `effort`. A nonconstant value or a JSON value other than an object causes an error. SQL `NULL` returns `NULL`. For duplicate keys, the last value wins.
+
+With an explicit resource, pass `JSON` or a string literal. With the default resource, use explicit `JSON` for functions with only string arguments. Functions taking an array accept either form. For `EMBED`, pass all three arguments because `EMBED(resource_name, json)` describes a file. Use only non-streaming JSON responses and leave request fields such as `model` and `messages` to Doris.
+
 ## How do the Apache Doris AI_* SQL functions work? {#how}
 
-The Apache Doris `AI_*` SQL functions run as scalar UDFs on the BE: the planner routes each call, the BE batches rows, and one HTTP request per batch reaches the provider before returning a typed value to SQL.
-
-1. **Register the model.** `CREATE RESOURCE` validates the endpoint with a probe call (skipped for `provider_type = 'local'` or when `ai.validity_check = 'false'`), masks the API key in `SHOW RESOURCES` output, and persists the configuration in the FE's metadata.
-2. **Plan the call.** When the planner sees an `AI_*` function, it routes the work to the BE the same way it would for any scalar UDF. The function's first argument must be a literal resource name; the planner rejects an expression there at analysis time.
-3. **Batch on the BE.** The BE accumulates input rows into a batch capped by `embed_max_batch_size` (default 5) and `ai_context_window_size` (default 128 KB of accumulated text), then issues one HTTP request per batch. An oversized row gets its own batch, so a single long document does not stall the rest of the query.
+1. **Register the model.** The FE stores the connection settings and masks the API key in `SHOW RESOURCES`.
+2. **Plan the call.** The FE resolves the constant resource name, checks `USAGE` and validates the arguments.
+3. **Build requests on the BE.** Text functions use `ai_context_window_size` (default 128 KiB) for batching. `embed_max_batch_size` (default 5) applies to `EMBED`. `AI_RERANK` sends each query with its candidate documents.
 4. **Retry and time out.** The HTTP call honors `ai.max_retries` and `ai.retry_delay_second` from the resource. Each request inherits the time remaining in the session's `query_timeout`, so a slow provider does not extend the query past its budget.
-5. **Return a typed value.** Scalar functions return `STRING` (or `BOOLEAN` for `AI_FILTER`, `DOUBLE` for `AI_SIMILARITY`). You can store it, filter on it, or feed it to the next operator without leaving SQL.
+5. **Return a typed value.** Text functions return `STRING`, except for `AI_FILTER` (`BOOLEAN`) and `AI_SIMILARITY` (`FLOAT`). `EMBED` and `AI_RERANK` return arrays.
 
 ## Quick start {#quick-start}
 
@@ -84,7 +89,13 @@ FROM reviews;
 +----+--------------------------------+-----------+---------+
 ```
 
-The query runs two LLM round trips, one per function, with both rows batched into each. The output columns are typed strings, so a downstream `GROUP BY topic` or a join works without parsing.
+Use the resulting strings directly in a join or `GROUP BY`. To set the temperature for each call, use the following query.
+
+```sql
+SELECT AI_SENTIMENT(body, CAST('{"temperature":0.2}' AS JSON)),
+       AI_CLASSIFY(body, ['battery', 'fit', 'price', 'shipping'], '{"temperature":0.2}')
+FROM reviews;
+```
 
 ## When should you use the Apache Doris AI_* SQL functions? {#when}
 
@@ -95,11 +106,11 @@ The Apache Doris `AI_*` functions fit batch enrichment, ETL backfills, and cross
 - Batch enrichment of text columns: classify support tickets nightly, score new reviews for sentiment, or extract structured fields from invoices once at ingest.
 - Backfills inside the database: `UPDATE t SET topic = AI_CLASSIFY(body, [...]) WHERE topic IS NULL` keeps the work in one place and benefits from Doris transactions.
 - Cross-row roll-ups via `AI_AGG`: weekly summaries of complaints per product, executive recaps of meeting notes, themed digests of news articles.
-- Semantic filtering in `WHERE`: `AI_FILTER('Is this a security incident?', body)` for one-off triage where building a fine-tuned classifier is overkill.
+- Semantic filtering in `WHERE` with `AI_FILTER(CONCAT('Is this a security incident? ', body))`.
 
 **Not a good fit**
 
-- Calling `AI_*` per row on every dashboard refresh. Each row is one provider call, and the bill scales with row count and refresh rate. Materialize the result into a column, index it, and query the column. See [Incremental Materialized View](./incremental-materialized-view) for the precompute path.
+- Calling `AI_*` on every dashboard refresh. Store and reuse results to reduce costs. See [Incremental Materialized View](./incremental-materialized-view).
 - Interactive sub-second queries. LLM inference latency is hundreds of milliseconds at best, and rate limits make tail latency worse. Use `AI_*` for batch and ETL, not for queries that block a user clicking a button.
 - Retrieval problems where you need to find similar items. An embedding column plus a [vector index](./vector-index) and `cosine_distance` is faster, cheaper, and reproducible. See [Embedding](./embedding) for the SQL-native path.
 - Anything that needs strict reproducibility. Provider responses are non-deterministic unless you pin `temperature = 0`, and even then minor model-side updates change outputs. Snapshot the result instead of recomputing it on each query.

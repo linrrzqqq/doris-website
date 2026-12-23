@@ -1,0 +1,143 @@
+---
+title: Embedding
+description: 在 Apache Doris 中使用 EMBED() 调用外部模型，将文本或媒体文件转换为 ARRAY<FLOAT> 向量，用于向量检索。
+keywords:
+  - Embedding 函数
+  - EMBED SQL
+  - 向量生成
+  - AI embeddings
+  - ARRAY FLOAT
+  - Apache Doris AI
+  - 向量检索
+slug: /key-features/embedding
+image: /images/next/key-features/embedding.jpg
+last_update:
+  date: 2026-08-04
+  author: Apache Doris
+featureCard:
+  tags:
+    - ai
+    - search
+---
+
+Apache Doris 内置的 `EMBED()` 函数将文本、图像、视频或音频发送给外部模型，返回 `ARRAY<FLOAT>`。可以将向量保存到表中，也可以直接传给[距离函数](../table-design/index/vector-index/overview.md)。将模型注册为 AI Resource 并设为默认资源后，即可调用 `EMBED('your text')`。
+
+![使用 EMBED() 将文本和媒体转换为向量，用于向量检索](/images/next/key-features/embedding.jpg)
+
+## 为什么在 Apache Doris 中使用 EMBED？ {#why}
+
+应用程序通常需要从数据库读取文本，调用 OpenAI 或本地模型，将返回的向量写入数据库。用户搜索时，应用程序还要为查询文本生成向量。这种处理方式需要维护额外的 ETL 服务，可能出现以下问题。
+
+- 新增数据需要等到下一批任务执行后才有向量。
+- 为历史数据生成向量需要单独安排任务，耗时和成本可能超过首次导入。
+- 数据团队维护原始数据，应用团队维护向量，双方需要协调更新。
+
+使用 `EMBED()` 可以在 `INSERT` 时保存向量，也可以在查询时直接计算。
+
+## EMBED 函数的输入和返回值 {#what}
+
+`EMBED()` 是内置的 [AI 函数](../sql-manual/sql-functions/ai-functions/overview)。通过 `CREATE RESOURCE` 配置外部模型后，可以在导入时为每条记录生成向量，在查询时为搜索文本生成向量。
+
+- **AI Resource** 保存服务商、接口地址、模型名称、凭据和重试设置。
+- **`EMBED(input)`** 使用会话默认资源。`EMBED(resource_name, input)` 中的 JSON 输入描述多模态文件。
+- **`EMBED(resource_name, input, option)`（自 4.2.1 起支持）** 必须显式指定资源。[`option`](../sql-manual/sql-functions/ai-functions/overview.md#option) 必须是常量 JSON 对象，支持 `JSON` 或字符串字面量。传入非常量或非对象的 JSON 值会报错。传入 SQL `NULL` 时返回 `NULL`。同一个键重复出现时取最后一次的值。请使用非流式接口，保留 Doris 构造的 `model` 和 `input` 字段。
+- **`default_ai_resource`** 指定当前会话的默认资源。
+- **多模态输入** 使用 JSON 描述文件的 URI、媒体类型和可选的 S3 凭据。Doris 为 S3 文件生成预签名 URL，发送给支持相应媒体类型的服务。
+
+## EMBED 的执行过程 {#how}
+
+1. **注册模型**。使用 `CREATE RESOURCE` 保存连接信息。文本输入优先使用 `ai.embed.*`，多模态输入依次尝试 `ai.embed.mm.*` 和 `ai.embed.*`。没有合适的专用配置组时使用通用组。
+2. **生成执行计划**。FE 将 `EMBED()` 交给 BE 执行，BE 按行读取输入。
+3. **批量发送请求**。每批最多处理 `embed_max_batch_size` 个输入，默认为 5。文本批次还受 `ai_context_window_size` 控制，默认为 128 KiB。每批发送一次 HTTP 请求。
+4. **处理失败**。重试次数和间隔由 `ai.max_retries` 和 `ai.retry_delay_second` 控制。返回的向量数量与输入数量不一致时，查询报错。
+5. **返回向量**。每行返回一个 `ARRAY<FLOAT>`，可保存到表中、传给 `cosine_distance` 或用于构建 ANN 索引。
+
+## 快速上手 {#quick-start}
+
+请替换 API Key，并选择支持 `dimensions` 的模型。文档和查询应使用相同的模型和维度。
+
+```sql
+CREATE RESOURCE "openai_embed" PROPERTIES (
+  "type" = "ai", "ai.provider_type" = "openai",
+  "ai.endpoint"   = "https://api.openai.com/v1/embeddings",
+  "ai.model_name" = "text-embedding-3-small",
+  "ai.api_key"    = "sk-xxx"
+);
+
+CREATE TABLE notes (id INT, body STRING, vec ARRAY<FLOAT>)
+  DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1;
+
+INSERT INTO notes VALUES
+  (1, 'travel reimbursement policy', EMBED('openai_embed', 'travel reimbursement policy', '{"dimensions":512}')),
+  (2, 'VPN setup guide', EMBED('openai_embed', 'VPN setup guide', '{"dimensions":512}'));
+
+SELECT id, body, cosine_distance(vec,
+       EMBED('openai_embed', 'how do I expense a trip?', CAST('{"dimensions":512}' AS JSON))) AS d
+FROM notes ORDER BY d ASC LIMIT 1;
+```
+
+`INSERT` 为每行保存一个向量。`SELECT` 为查询文本生成向量，按余弦距离排列记录。
+
+## 多模态输入示例 {#multimodal-quick-start}
+
+文件描述对象必须包含 `uri` 和 MIME 类型 `content_type`。支持 HTTP、HTTPS 和兼容 S3 的 URI。请确认服务商和模型支持输入文件的媒体类型。
+
+JINA 多模态输入默认省略 `task`。根据任务和模型要求，可通过 `option` 传入 `retrieval.query`、`retrieval.passage` 或 `text-matching`。
+
+```sql
+SELECT EMBED('jina_resource',
+             CAST('{"uri":"https://example.com/train.jpg","content_type":"image/jpeg"}' AS JSON),
+             '{"task":"retrieval.query"}');
+```
+
+以下示例为兼容 S3 的对象存储中的视频生成向量。
+
+```sql
+SELECT ARRAY_SIZE(
+  EMBED(
+    'multimodal_embed_resource',
+    CAST('{
+      "uri": "s3://example-bucket/videos/demo.mp4",
+      "content_type": "video/mp4",
+      "endpoint": "s3.us-east-1.amazonaws.com",
+      "region": "us-east-1",
+      "ak": "<access_key>",
+      "sk": "<secret_key>"
+    }' AS JSON)
+  )
+) AS video_embedding_dimension;
+```
+
+向量维度取决于服务和模型。HTTP 和 HTTPS 文件只需提供 `uri` 和 `content_type`。对于兼容 S3 的 URI，Doris 会生成预签名 URL，支持 AK/SK 凭据或通过 `role_arn` 和 `external_id` 使用 IAM 角色认证。
+
+## 适用场景 {#when}
+
+- 语料已保存在 Doris 中，希望使用 SQL 完成 RAG 或语义搜索所需的导入、向量生成和检索。
+- 为已有记录补充向量，例如 `UPDATE t SET vec = EMBED(body) WHERE vec IS NULL`。
+- [混合检索](../ai/ai-overview.md#hybrid-search-and-analytics-processing)使用 ANN 索引检索向量，使用 `MATCH_*` 筛选关键词。
+- 为 S3 中的图像、视频和音频生成向量，直接向服务提供文件地址。
+
+**使用限制**
+
+- 交互式查询中重复计算数百万条文档的向量会增加延迟和费用。建议提前计算并保存文档向量。
+- 模型需要提供兼容的向量生成接口。支持的服务商和媒体类型见 [EMBED 函数](../sql-manual/sql-functions/ai-functions/distance-functions/embed)。
+- 集群无法访问外部服务时，可以配置 `LOCAL` 使用内部模型服务，或在导入前计算向量。
+- 向量长度必须与 ANN 索引维度一致。模型支持指定维度时，在 `option` 中设置 `dimensions`。
+
+## 费用与吞吐量 {#cost}
+
+- 增大 `embed_max_batch_size` 可减少请求次数，同时会增加每次请求的 token 数量。请根据服务限额调整。
+- 单行文本超过 `ai_context_window_size` 时，Doris 将其作为单独的批次发送。
+- 对于按输入 token 收费的服务，重复生成向量会重复计费。多次使用同一向量时，建议保存计算结果。
+- 使用 `LOCAL` 可以省略 API Key。自建模型服务需要自行维护推理服务器。
+
+## 延伸阅读 {#further-reading}
+
+- [EMBED 函数](../sql-manual/sql-functions/ai-functions/distance-functions/embed)介绍完整语法、多模态 JSON 输入和距离计算示例。
+- [AI 函数概述](../sql-manual/sql-functions/ai-functions/overview)介绍服务商和资源参数。
+- [混合检索](../ai/ai-overview.md#hybrid-search-and-analytics-processing)介绍如何结合向量检索和全文检索。
+- [向量索引](../table-design/index/vector-index/overview)介绍 HNSW 和 IVF。
+- [倒排索引](../table-design/index/inverted-index/overview.md)介绍如何在向量排序前筛选记录。
+- [Reciprocal Rank Fusion（英文）](/docs/dev/key-features/reciprocal-rank-fusion)介绍如何合并 BM25 和向量检索的排名。
+- [LLM SQL 函数](./llm-sql-functions)与 `EMBED()` 共用 AI Resource。
+- [Doris AI 概述](../ai/ai-overview)介绍分类、生成和跨行聚合等能力。

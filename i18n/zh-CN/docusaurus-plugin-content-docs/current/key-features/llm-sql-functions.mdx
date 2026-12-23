@@ -1,0 +1,110 @@
+---
+title: LLM SQL 函数
+description: 在 Apache Doris 的 SQL 查询中调用外部模型，完成文本分类、信息提取、摘要和文档重排。
+keywords:
+  - AI SQL 函数
+  - SQL 调用大语言模型
+  - AI_CLASSIFY
+  - AI_EXTRACT
+  - AI_SUMMARIZE
+  - Apache Doris AI
+  - Snowflake Cortex
+slug: /key-features/llm-sql-functions
+image: /images/next/key-features/llm-sql-functions.jpg
+last_update:
+  date: 2026-05-10
+  author: Apache Doris
+featureCard:
+  tags:
+    - ai
+    - analytics
+---
+
+Apache Doris 的 `AI_*` 函数将列值发送给外部模型，在 SQL 查询中直接返回结果。将服务注册为 AI Resource 后，即可在表达式中使用 `AI_CLASSIFY(...)`、`AI_EXTRACT(...)` 和 `AI_GENERATE(...)`。Snowflake Cortex AISQL 和 Databricks AI Functions 也提供类似功能。
+
+![Doris 使用 SQL 调用模型完成文本分类、信息提取和摘要](/images/next/key-features/llm-sql-functions.jpg)
+
+## 为什么在 Apache Doris 中使用 AI 函数？ {#why}
+
+客服工单分类、评论情感分析、投诉中的产品名称提取、通话记录摘要和个人信息脱敏都可以直接在数据所在的表上进行。Doris 还提供 [EMBED()](./embedding) 生成向量，并通过 [MCP Server](../ai/ai-overview.md#agent-facing-analytics) 连接 AI 客户端。
+
+如果应用程序单独读取数据、调用模型并写回结果，还需要维护同步和重试逻辑。使用 SQL 函数时，Doris 统一管理资源权限和请求重试，查询记录可用于审计。可以使用 `INSERT` 保存结果，在 `WHERE` 中筛选记录，或在查询时计算。
+
+## Apache Doris 提供哪些 AI 函数？ {#what}
+
+Doris 提供 12 个标量函数和一个聚合函数。根据任务选择模型和接口，使用 `CREATE RESOURCE` 注册连接。
+
+- **AI Resource** 保存服务商、接口地址、模型名称、API Key 和重试设置。
+- **文本函数**包括 `AI_GENERATE`、`AI_TRANSLATE`、`AI_SUMMARIZE`、`AI_SENTIMENT`、`AI_CLASSIFY`、`AI_EXTRACT`、`AI_FIXGRAMMAR`、`AI_MASK`、`AI_FILTER` 和 `AI_SIMILARITY`。
+- [EMBED](./embedding) 生成向量。[AI_RERANK](../sql-manual/sql-functions/ai-functions/ai-rerank.md) 自 4.2.1 起支持，按候选文档与查询的相关性重新排序，返回原始下标和分数。
+- **`AI_AGG`** 根据指令聚合每组的多行文本，为每组生成一个结果。
+- **`default_ai_resource`** 指定会话默认资源，设置后可以省略资源名称。
+
+## 模型参数（自 4.2.1 起支持） {#option}
+
+所有 AI 函数都支持在末尾传入可选参数 [`option`](../sql-manual/sql-functions/ai-functions/overview.md#option)，设置 `temperature`、`max_tokens`、`dimensions` 或 `effort` 等模型参数。必须传入常量 JSON 对象，传入非常量或非对象的 JSON 值会报错。传入 SQL `NULL` 时返回 `NULL`。同一个键重复出现时取最后一次的值。
+
+指定资源时可以传入 `JSON` 或字符串字面量。使用默认资源时，业务参数全为字符串的函数要求显式传入 `JSON`，含数组参数的函数支持两种写法。`EMBED(resource_name, json)` 的 JSON 描述文件，传入 `option` 时必须使用三个参数。仅支持非流式 JSON 响应，请保留 Doris 构造的 `model`、`messages` 等字段。
+
+## AI 函数的执行过程 {#how}
+
+1. **注册模型**。FE 保存连接设置，在 `SHOW RESOURCES` 中隐藏 API Key。
+2. **生成执行计划**。FE 解析常量资源名称，检查 `USAGE` 权限并校验参数。
+3. **构造请求**。BE 根据 `ai_context_window_size` 将文本分批，默认值为 128 KiB。`embed_max_batch_size` 用于 `EMBED`，默认值为 5。`AI_RERANK` 将每个查询和对应的候选文档一起发送。
+4. **重试与超时**。资源属性 `ai.max_retries` 和 `ai.retry_delay_second` 控制重试次数和间隔。每次请求的超时时间取决于当前查询的 `query_timeout` 剩余时间。
+5. **返回结果**。文本函数中 `AI_FILTER` 返回 `BOOLEAN`，`AI_SIMILARITY` 返回 `FLOAT`，其余返回 `STRING`。`EMBED` 和 `AI_RERANK` 返回数组。
+
+## 快速上手 {#quick-start}
+
+```sql
+CREATE RESOURCE "deepseek_chat" PROPERTIES (
+  "type" = "ai",                     "ai.provider_type" = "deepseek",
+  "ai.endpoint"   = "https://api.deepseek.com/chat/completions",
+  "ai.model_name" = "deepseek-chat", "ai.api_key" = "sk-xxx"
+);
+SET default_ai_resource = "deepseek_chat";
+
+CREATE TABLE reviews (id INT, body STRING)
+  DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1;
+INSERT INTO reviews VALUES
+  (1, 'Battery dies in 4 hours. Returning it.'),
+  (2, 'Fits perfectly, color is exactly as pictured. Love it.');
+
+SELECT id, body, AI_SENTIMENT(body) AS sentiment,
+       AI_CLASSIFY(body, ['battery', 'fit', 'price', 'shipping']) AS topic
+FROM reviews;
+```
+
+返回的字符串可以直接用于连接查询或 `GROUP BY`。以下查询分别设置每次调用的 `temperature`。
+
+```sql
+SELECT AI_SENTIMENT(body, CAST('{"temperature":0.2}' AS JSON)),
+       AI_CLASSIFY(body, ['battery', 'fit', 'price', 'shipping'], '{"temperature":0.2}')
+FROM reviews;
+```
+
+## 适用场景 {#when}
+
+- 批量处理文本列，例如每晚对工单分类，在导入时分析评论情感或提取发票字段。
+- 为已有记录补充信息，例如 `UPDATE t SET topic = AI_CLASSIFY(body, [...]) WHERE topic IS NULL`。
+- 使用 `AI_AGG` 按产品生成每周投诉摘要，或汇总会议记录和新闻。
+- 在 `WHERE` 中使用 `AI_FILTER(CONCAT('Is this a security incident? ', body))` 进行语义筛选。
+
+**使用限制**
+
+- 每次刷新报表都调用模型会增加费用。建议保存并复用结果，参见[物化视图](../query-acceleration/materialized-view/async-materialized-view/overview.md)。
+- 模型推理耗时和服务限流会影响交互式查询的延迟。对延迟要求高的场景可以提前批量计算。
+- 检索相似内容时，可以使用 [Embedding](./embedding)、[向量索引](../table-design/index/vector-index/overview.md) 和 `cosine_distance` 筛选候选文档。
+- 即使设置 `temperature = 0`，模型更新也可能改变结果。要求结果可复现时，请保存每次计算的结果。
+- 服务商需要提供 Doris 支持的接口格式，例如 OpenAI、Anthropic、Gemini 的兼容接口或 `LOCAL` 支持的本地接口。
+
+## 延伸阅读 {#further-reading}
+
+- [Doris AI 概述](../ai/ai-overview)介绍 AI 函数、向量检索和 MCP Server。
+- [AI 函数概述](../sql-manual/sql-functions/ai-functions/overview)介绍服务商、资源参数和函数示例。
+- [Embedding](./embedding)介绍如何使用同一套资源机制生成向量。
+- [混合检索](../ai/ai-overview.md#hybrid-search-and-analytics-processing)介绍如何结合模型生成的列、全文检索和向量检索。
+- [Snowflake Cortex AISQL](https://docs.snowflake.com/en/user-guide/snowflake-cortex/aisql) 介绍类似的 SQL 函数。
+- [MCP Server](../ai/ai-overview.md#agent-facing-analytics) 介绍 AI 客户端如何连接 Doris。
+- [VARIANT 数据类型](../sql-manual/basic-element/sql-data-types/semi-structured/VARIANT.md)介绍如何存储提取的 JSON 数据。
+- [Databricks AI Functions](https://docs.databricks.com/aws/en/large-language-models/ai-functions) 介绍 Databricks 提供的 AI 函数。

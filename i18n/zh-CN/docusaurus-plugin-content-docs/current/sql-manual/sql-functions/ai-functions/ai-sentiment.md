@@ -33,19 +33,21 @@ under the License.
 
 
 ```sql
-AI_SENTIMENT([<resource_name>], <text>)
+AI_SENTIMENT([<resource_name>, ]<text>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称|
-| `<text>`   | 需要分析情感的文本 |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text>` | 需要分析情感的文本，类型为 `STRING`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定 `resource_name` 时支持 `JSON` 或字符串字面量，使用默认资源时必须显式传入 `JSON`。 |
 
 ## 返回值
 
-返回情感分析结果，可能的值包括：
+返回类型为 `STRING`，取值为以下情感标签之一。
+
 - positive（积极）
 - negative（消极）
 - neutral（中性）
@@ -56,6 +58,10 @@ AI_SENTIMENT([<resource_name>], <text>)
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SELECT AI_SENTIMENT('resource_name', 'The delivery was fast.', '{"temperature":0.2}');
+```
 
 ```sql
 SET default_ai_resource = 'resource_name';

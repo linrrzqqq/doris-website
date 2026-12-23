@@ -32,25 +32,30 @@ under the License.
 ## 语法
 
 ```sql
-AI_FILTER([<resource_name>], <text>)
+AI_FILTER([<resource_name>, ]<text>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称，可空|
-| `<text>`   | 判断的信息 |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text>` | 包含判断条件的文本，类型为 `STRING`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定 `resource_name` 时支持 `JSON` 或字符串字面量，使用默认资源时必须显式传入 `JSON`。 |
 
 ## 返回值
 
-返回一个布尔值
+返回类型为 `BOOLEAN`，表示条件是否成立。
 
 当输入有值为 NULL 时返回 NULL
 
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SELECT AI_FILTER('resource_name', 'Is Paris in France?', '{"temperature":0.2}');
+```
 
 假设我有如下表，代表某家快递公司收到的评论：
 ```sql

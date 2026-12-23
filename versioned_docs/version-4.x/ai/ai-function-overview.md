@@ -16,7 +16,7 @@ Typical application scenarios include:
 - **Data governance**: Intelligently correct errors and extract key information to improve data quality.
 
 :::note
-All large language models must be provided externally to Doris and must support text analysis. The results and cost of AI function calls depend on the external AI vendor and the model used.
+Choose an external model and endpoint that support your task. The provider and model determine the results and cost.
 :::
 
 ## I want to... (choose a function by scenario)
@@ -33,11 +33,13 @@ The following table is organized as "user scenario -> recommended function" to h
 | Fix grammatical and spelling errors in text                    | [AI_FIXGRAMMAR](../sql-manual/sql-functions/ai-functions/ai-fixgrammar.md)                              | The corrected text                                        |
 | Generate new text based on the input content                   | [AI_GENERATE](../sql-manual/sql-functions/ai-functions/ai-generate.md)                                  | The generated text                                        |
 | Mask sensitive information in the original text                | [AI_MASK](../sql-manual/sql-functions/ai-functions/ai-mask.md)                                          | Text with sensitive information replaced by `[MASKED]`    |
+| Rank candidate documents by relevance to a query | [AI_RERANK](../sql-manual/sql-functions/ai-functions/ai-rerank.md) (Since 4.2.1) | Original zero-based indices and relevance scores |
 | Analyze the sentiment of text                                  | [AI_SENTIMENT](../sql-manual/sql-functions/ai-functions/ai-sentiment.md)                                | `positive` / `negative` / `neutral` / `mixed`             |
 | Calculate the semantic similarity between two pieces of text   | [AI_SIMILARITY](../sql-manual/sql-functions/ai-functions/ai-similarity.md)                              | A floating-point number from 0 to 10, higher is closer    |
 | Produce a high-level summary of a single piece of text         | [AI_SUMMARIZE](../sql-manual/sql-functions/ai-functions/ai-summarize.md)                                | The summary text                                          |
 | Translate text into a specified language                       | [AI_TRANSLATE](../sql-manual/sql-functions/ai-functions/ai-translate.md)                                | The translated text                                       |
 | Perform cross-row aggregate analysis on multiple rows of text  | [AI_AGG](../sql-manual/sql-functions/aggregate-functions/ai-agg.md)                                     | The aggregated text                                       |
+| Generate a vector for text or media | [EMBED](../sql-manual/sql-functions/ai-functions/distance-functions/embed.md) | `ARRAY<FLOAT>` |
 
 ## Connecting an LLM: configuring an AI resource
 
@@ -48,6 +50,8 @@ Doris uses the [resource mechanism](../sql-manual/sql-statements/cluster-managem
 
 ### Resource parameters
 
+The table describes the general model group used for text analysis and reranking. For embedding, you can also configure [dedicated embedding models](../sql-manual/sql-functions/ai-functions/overview.md#dedicated-embedding-model-configuration-since-415).
+
 | Parameter               | Required                                  | Description                                                                                                   |
 | ----------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `type`                  | Required                                  | Must be `ai`, used as the type identifier of an AI resource.                                                  |
@@ -55,10 +59,8 @@ Doris uses the [resource mechanism](../sql-manual/sql-statements/cluster-managem
 | `ai.endpoint`           | Required                                  | The AI API endpoint URL.                                                                                      |
 | `ai.model_name`         | Required                                  | The model name.                                                                                               |
 | `ai.api_key`            | Required except when `ai.provider_type = local` | The API key.                                                                                            |
-| `ai.temperature`        | Optional                                  | Controls the randomness of generated content, in the range 0-1. The default `-1` means the parameter is not set. |
-| `ai.max_tokens`         | Optional                                  | Limits the maximum number of tokens in the generated content. The default `-1` means the parameter is not set; the default for Anthropic is `2048`. |
 | `ai.max_retries`        | Optional                                  | The maximum number of retries for a single request. The default value is `3`.                                 |
-| `ai.retry_delay_second` | Optional                                  | The delay between retries, in seconds. The default value is `0`.                                              |
+| `ai.retry_delay_second` | Optional | Delay between retries in seconds. Defaults to `1` in 4.2.1 and dev, and `0` in 4.1.5. |
 
 :::caution Authentication notes
 Currently only static API key authentication is supported (the credential is sent directly in the request header). Authentication mechanisms that require signing with a private key and exchanging for a temporary access token (such as OAuth or Service Account) are not supported.
@@ -78,6 +80,8 @@ Doris currently directly supports the following vendors:
 - Zhipu
 - Qwen
 - Baichuan
+- VoyageAI
+- Jina
 
 If a vendor is not in the list above but its API format is the same as [OpenAI](https://platform.openai.com/docs/overview), [Anthropic](https://docs.anthropic.com/en/api/messages-examples), or [Gemini](https://ai.google.dev/gemini-api/docs/quickstart#rest_1), you can set `ai.provider_type` to whichever of the three uses the same format. This parameter only affects the format of the API request that Doris builds internally.
 
@@ -123,10 +127,24 @@ PROPERTIES (
 Once a default resource is set, you do not need to specify the resource name explicitly when calling AI functions:
 
 ```sql
-SET default_ai_resource = 'ai_resource_name';
+SET default_ai_resource = 'openai_example';
 ```
 
 ### Step 3: Call AI functions in SQL
+
+#### Model parameters with `option` (Since 4.2.1)
+
+All 12 scalar functions and `AI_AGG` accept a final [`option` argument](../sql-manual/sql-functions/ai-functions/overview.md#option) for model settings such as `temperature`, `max_tokens`, `dimensions` or `effort`. Use a constant JSON object in the format required by the endpoint. Nonconstant values and non-object JSON values cause an error. SQL `NULL` returns `NULL`. For duplicate keys, the last value wins.
+
+With an explicit resource, pass `JSON` or a string literal. With the default resource, functions whose task arguments are all strings require explicit `JSON`. Functions with an array argument accept either form. For `EMBED`, use `EMBED(resource_name, input, option)` because the second argument of `EMBED(resource_name, json)` describes a file.
+
+```sql
+SELECT AI_GENERATE('openai_example', 'Describe Apache Doris.', '{"temperature":0.2}');
+SELECT AI_GENERATE('Describe Apache Doris.', CAST('{"temperature":0.2}' AS JSON));
+SELECT AI_CLASSIFY('My order is late.', ['shipping', 'billing'], '{"temperature":0.2}');
+```
+
+Doris expects a single non-streaming JSON response. Do not enable `"stream":true` or override fields that Doris builds, such as `model`, `messages`, `input` or `documents`. Conflicts with existing request fields cause an error.
 
 #### Example 1: relevance filtering based on semantic scoring
 
@@ -259,7 +277,7 @@ Key points of the execution flow:
     ```
 
 - **`user_prompt`**: Contains only the input parameters, with no extra description.
-- **Request body**: Optional parameters that the user does not set (such as `ai.temperature` and `ai.max_tokens`) are not included in the request body. Anthropic is the exception: `max_tokens` must be passed, and Doris uses an internal default of `2048`. The actual values of these parameters are decided by the vendor or the specific model defaults.
+- **Request body**: Doris adds `option` to each request for the call. For Anthropic, `max_tokens` defaults to `2048`. For the native Ollama API, `LOCAL` sends `"think":false` by default. With `includeThoughts` enabled, `GEMINI` skips thought summaries when extracting the answer.
 - **Timeout control**: The request timeout is the same as the remaining query time when the request is sent. The total query time is determined by the session variable `query_timeout`. If a timeout occurs, you can extend `query_timeout` accordingly.
 
 ### Resource-based management

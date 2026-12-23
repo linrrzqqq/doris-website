@@ -12,27 +12,34 @@
 
 ## 语法
 
-`AI_AGG([<resource_name>], <expr>, <instruction>)`
+```sql
+AI_AGG([<resource_name>, ]<expr>, <instruction>[, <option>])
+```
 
-## 参数说明
+## 参数
 
-| 参数 | 说明 |
-| -- | -- |
-| `<resource_name>` | 指定的资源名称, 可空。 |
-| `<expr>` | 要聚合的文本列。单条文本字符数需小于 128K。 |
-| `<instruction>` | 要执行的指令，仅接受字面量。 |
+<a id="参数说明"></a>
+
+| 参数 | 描述 |
+| --- | --- |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<expr>` | 要聚合的文本表达式，类型为 `STRING`。 |
+| `<instruction>` | 描述每组聚合任务的 `STRING` 常量。 |
+| [`<option>`](../ai-functions/overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象，用于每次模型请求。指定 `resource_name` 时支持 `JSON` 或字符串字面量，使用默认资源时必须显式传入 `JSON`。 |
 
 ## 返回值
 
-自 4.1.5 版本起，AI_AGG 将模型生成的完整文本作为一个结果返回；即使文本内容是 JSON 数组，也不会把数组拆为多个聚合结果。使用 OpenAI Responses 格式时，跳过 reasoning / tool 等非文本输出，并拼接 message 中的 `output_text`；若响应声明状态，则必须为 `completed`，没有文本或未完成的响应会报错。
+自 4.1.5 起，`AI_AGG` 将模型生成的完整文本作为一个结果返回，包括内容为 JSON 数组的文本。使用 OpenAI Responses 格式时，Doris 跳过 reasoning、tool 等非文本输出，拼接 message 中的 `output_text`。如果响应包含状态，状态必须为 `completed`。响应缺少文本或尚未完成时会报错。
 
-返回包含聚合结果的字符串。
+返回类型为 `STRING`，内容为聚合结果。
 
-当输入有值全为 NULL 时返回 NULL。
+聚合时跳过 `expr` 中的 `NULL`。所有输入值均为 `NULL`，或传入的 `option` 为 SQL `NULL` 时，返回 `NULL`。
 
 结果为大模型生成，所以返回内容并不固定。
 
-## 举例
+## 示例
+
+<a id="举例"></a>
 
 示例 1：
 如下表模拟某个客服工单:
@@ -55,6 +62,14 @@ INSERT INTO support_tickets VALUES
 (3, 'Carol', 'Payment Declined', 'Credit card charged twice but order still shows pending.'),
 (4, 'Dave', 'Slow Dashboard', 'Dashboard takes >30 seconds to load since the last release.'),
 (5, 'Eve', 'Login Failure', 'Getting redirected back to login after entering 2FA code.');
+```
+
+```sql
+SET default_ai_resource = 'ai_resource_name';
+SELECT AI_AGG(details, 'Summarize the issues.', CAST('{"temperature":0.2}' AS JSON))
+FROM support_tickets;
+SELECT AI_AGG('ai_resource_name', details, 'Summarize the issues.', '{"temperature":0.2}')
+FROM support_tickets;
 ```
 
 可以通过 `AI_AGG` 总结不同问题类型下客户遇到的问题

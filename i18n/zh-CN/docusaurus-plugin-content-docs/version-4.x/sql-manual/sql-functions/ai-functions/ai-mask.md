@@ -33,26 +33,31 @@ under the License.
 
 
 ```sql
-AI_MASK([<resource_name>], <text>, <labels>)
+AI_MASK([<resource_name>, ]<text>, <labels>[, <option>])
 ```
 
 ## 参数
 
-|    参数    | 说明 |
+| 参数 | 描述 |
 | ---------- | -------- |
-| `<resource_name>`| 指定的资源名称|
-| `<text>`   | 包含可能敏感信息的文本 |
-| `<labels>` | 需要掩盖的信息标签数组，例如 `ARRAY('name', 'phone', 'email')` |
+| `<resource_name>` | 可选，资源名称为 `STRING` 常量。省略时使用 `default_ai_resource`。 |
+| `<text>` | 可能包含敏感信息的文本，类型为 `STRING`。 |
+| `<labels>` | 需要脱敏的标签数组，类型为 `ARRAY<STRING>`，例如 `ARRAY('name', 'phone', 'email')`。 |
+| [`<option>`](./overview.md#option) | 可选，自 4.2.1 起支持。必须是常量 JSON 对象。指定或省略 `resource_name` 时均可传入 `JSON` 或字符串字面量。 |
 
 ## 返回值
 
-返回掩盖了敏感信息的文本，被掩盖的部分用 "[MASKED]" 替代
+返回类型为 `STRING`，文本中的敏感信息替换为 `[MASKED]`。
 
 当输入有值为 NULL 时返回 NULL
 
 结果为大模型生成，所以返回内容并不固定
 
 ## 示例
+
+```sql
+SELECT AI_MASK('resource_name', 'Contact Alice.', ['name'], CAST('{"temperature":0.2}' AS JSON));
+```
 
 ```sql
 SET default_ai_resource = 'resource_name';
